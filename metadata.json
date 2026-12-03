@@ -1,0 +1,6 @@
+{
+  "name": "MASTER STOK GUDANG CENTRAL",
+  "description": "Sistem manajemen inventaris gudang dan dapur real-time dengan auto pack, auto gramasi/porsi, AI OCR nota/catatan, dan sinkronisasi WPS/Excel.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
