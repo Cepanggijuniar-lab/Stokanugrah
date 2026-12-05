@@ -2,8 +2,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { GoogleGenAI, Type } from '@google/genai';
+import { generateText, Output } from 'ai';
 import dotenv from 'dotenv';
+import { z } from 'zod';
 import express, { NextFunction, Request, Response } from 'express';
 import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -35,7 +36,7 @@ import {
   parseTextLinesDeterministic,
 } from './src/utils/stockNormalization';
 
-dotenv.config();
+dotenv.config({ path: ['.env.development.local', '.env'], quiet: true });
 
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -281,18 +282,24 @@ function renumberItems(items: MasterItem[]): MasterItem[] {
   return items.map((item, idx) => ({ ...item, no: idx + 1 }));
 }
 
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return null;
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
+const OCR_MODEL_ID = 'google/gemini-3.5-flash';
+
+const ocrResultSchema = z.object({
+  rawText: z.string().describe('Transkripsi lengkap teks yang terbaca.'),
+  extractedLines: z.array(
+    z.object({
+      candidateMasterId: z.string().optional(),
+      detectedText: z.string(),
+      rawItemName: z.string(),
+      rawPackCount: z.number().optional(),
+      rawTotalContent: z.number().optional(),
+      rawUnit: z.string().optional(),
+      prepAmount: z.number().optional(),
+      prepUnit: z.string().optional(),
+      keterangan: z.string().optional(),
+    })
+  ),
+});
 
 async function startServer() {
   const app = express();
@@ -1554,7 +1561,6 @@ async function startServer() {
       return;
     }
 
-    const ai = getGeminiClient();
     const catalogList = db.warehouse.items
       .map(
         (i) =>
@@ -1562,27 +1568,21 @@ async function startServer() {
       )
       .join('\n');
 
-    // If textInput is provided without image and AI is unavailable, use deterministic parser immediately
-    if (textInput && !imageBase64 && !ai) {
-      const parsedLines = parseTextLinesDeterministic(textInput);
-      const result = await processSmartImport({
-        user,
-        targetMode,
-        autoSync,
-        rawText: textInput,
-        extractedLines: parsedLines,
-        sourceLabel: 'Salinan Teks',
-      });
-      res.json(result);
-      return;
-    }
-
-    if (!ai) {
-      res.status(503).json({
-        error:
-          'GEMINI_API_KEY belum terkonfigurasi di server. Gunakan mode Salinan Teks atau periksa Settings > Secrets.',
-      });
-      return;
+    let imageBytes: Buffer | null = null;
+    let imageMediaType = 'image/jpeg';
+    if (imageBase64) {
+      const dataUrlMatch = imageBase64.match(/^data:([^;,]+);base64,/);
+      imageMediaType = (dataUrlMatch?.[1] || mimeType || 'image/jpeg').toLowerCase();
+      if (!imageMediaType.startsWith('image/')) {
+        res.status(400).json({ error: 'File yang diunggah bukan gambar. Gunakan foto JPG/PNG/WEBP.' });
+        return;
+      }
+      const cleanBase64 = imageBase64.includes(',') ? imageBase64.split(',')[1] : imageBase64;
+      imageBytes = Buffer.from(cleanBase64, 'base64');
+      if (imageBytes.length < 100) {
+        res.status(400).json({ error: 'Data gambar rusak atau kosong. Silakan ambil ulang foto nota.' });
+        return;
+      }
     }
 
     const promptText = `Anda adalah asisten OCR dan parser inventaris gudang & dapur restoran profesional.
@@ -1610,63 +1610,31 @@ Aturan Ekstraksi PENTING:
    - "keterangan": catatan tambahan bila ada pada baris tersebut.`;
 
     try {
-      const cleanBase64 = imageBase64.includes(',') ? imageBase64.split(',')[1] : imageBase64;
-      const parts = imageBase64
-        ? [
-            {
-              inlineData: {
-                mimeType: mimeType || 'image/jpeg',
-                data: cleanBase64,
-              },
-            },
-            { text: promptText },
-          ]
-        : [{ text: promptText }];
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: { parts },
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              rawText: {
-                type: Type.STRING,
-                description: 'Transkripsi lengkap teks yang terbaca.',
-              },
-              extractedLines: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    candidateMasterId: { type: Type.STRING },
-                    detectedText: { type: Type.STRING },
-                    rawItemName: { type: Type.STRING },
-                    rawPackCount: { type: Type.NUMBER },
-                    rawTotalContent: { type: Type.NUMBER },
-                    rawUnit: { type: Type.STRING },
-                    prepAmount: { type: Type.NUMBER },
-                    prepUnit: { type: Type.STRING },
-                    keterangan: { type: Type.STRING },
-                  },
-                  required: ['detectedText', 'rawItemName'],
-                },
-              },
-            },
-            required: ['rawText', 'extractedLines'],
+      const { output: parsed } = await generateText({
+        model: OCR_MODEL_ID,
+        output: Output.object({ schema: ocrResultSchema }),
+        abortSignal: AbortSignal.timeout(90_000),
+        messages: [
+          {
+            role: 'user',
+            content: imageBytes
+              ? [
+                  { type: 'file', mediaType: imageMediaType, data: imageBytes },
+                  { type: 'text', text: promptText },
+                ]
+              : [{ type: 'text', text: promptText }],
           },
-        },
+        ],
       });
 
-      const parsed = JSON.parse((response.text || '{}').trim()) as {
-        rawText?: string;
-        extractedLines?: ExtractedOcrLine[];
-      };
-
-      const lines =
-        Array.isArray(parsed.extractedLines) && parsed.extractedLines.length > 0
-          ? parsed.extractedLines
+      const lines: ExtractedOcrLine[] =
+        parsed.extractedLines.length > 0
+          ? parsed.extractedLines.map((line) => ({
+              ...line,
+              candidateMasterId: db.warehouse.items.some((i) => i.id === line.candidateMasterId)
+                ? line.candidateMasterId
+                : undefined,
+            }))
           : textInput
           ? parseTextLinesDeterministic(textInput)
           : [];
@@ -1682,9 +1650,9 @@ Aturan Ekstraksi PENTING:
 
       res.json(result);
     } catch (err) {
-      console.error('OCR Gemini error:', err);
+      console.error('OCR AI error:', err);
       if (textInput && !imageBase64) {
-        // Fallback smoothly to deterministic text parsing if Gemini errors on pasted text
+        // Fall back to deterministic text parsing if the AI model errors on pasted text
         const fallbackLines = parseTextLinesDeterministic(textInput);
         const result = await processSmartImport({
           user,
@@ -1698,6 +1666,13 @@ Aturan Ekstraksi PENTING:
         return;
       }
       const message = err instanceof Error ? err.message : 'Gagal memproses gambar dengan AI OCR.';
+      if (/credit card|ai-gateway/i.test(message)) {
+        res.status(503).json({
+          error:
+            'AI OCR belum aktif: aktifkan AI Gateway di dashboard Vercel (tambahkan kartu kredit untuk kredit gratis). Sementara itu gunakan mode Salinan Teks.',
+        });
+        return;
+      }
       res.status(500).json({ error: `Gagal memproses AI OCR: ${message}` });
     }
   });
