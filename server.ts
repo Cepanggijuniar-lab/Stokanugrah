@@ -282,7 +282,8 @@ function renumberItems(items: MasterItem[]): MasterItem[] {
   return items.map((item, idx) => ({ ...item, no: idx + 1 }));
 }
 
-const OCR_MODEL_ID = 'google/gemini-3.5-flash';
+// gemini-2.5-flash is vision-capable and available on the AI Gateway free tier.
+const OCR_MODEL_ID = process.env.OCR_MODEL_ID || 'google/gemini-2.5-flash';
 
 const ocrResultSchema = z.object({
   rawText: z.string().describe('Transkripsi lengkap teks yang terbaca.'),
@@ -1666,6 +1667,12 @@ Aturan Ekstraksi PENTING:
         return;
       }
       const message = err instanceof Error ? err.message : 'Gagal memproses gambar dengan AI OCR.';
+      if (/free tier/i.test(message)) {
+        res.status(503).json({
+          error: `Model AI OCR (${OCR_MODEL_ID}) tidak tersedia di AI Gateway free tier. Beli kredit AI Gateway atau gunakan model gratis. Sementara itu gunakan mode Salinan Teks.`,
+        });
+        return;
+      }
       if (/credit card|ai-gateway/i.test(message)) {
         res.status(503).json({
           error:
