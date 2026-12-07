@@ -7,9 +7,11 @@ import {
   CheckCircle2,
   History,
   PackagePlus,
+  Pencil,
   Plus,
   Search,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useWpsDirectSync } from '../hooks/useWpsDirectSync';
 import {
@@ -104,6 +106,7 @@ export const StockTransactionForm: React.FC<StockTransactionFormProps> = ({
   onNotify,
 }) => {
   const [selectedItemId, setSelectedItemId] = useState('');
+  const [editingLocalId, setEditingLocalId] = useState<string | null>(null);
   const [transactionDateTime, setTransactionDateTime] = useState<string>(() =>
     toLocalDateTimeInputValue()
   );
@@ -171,13 +174,19 @@ export const StockTransactionForm: React.FC<StockTransactionFormProps> = ({
     }, 550);
     return () => window.clearTimeout(timer);
   }, [queue, userId, direction, onSaveQueueDraft]);
+
   const selectedItem = useMemo(
     () => items.find((i) => i.id === selectedItemId) || null,
     [items, selectedItemId]
   );
+
   const isSelectedInQueue = useMemo(
-    () => Boolean(selectedItem && queue.some((q) => q.item.id === selectedItem.id)),
-    [selectedItem, queue]
+    () =>
+      Boolean(
+        selectedItem &&
+          queue.some((q) => q.item.id === selectedItem.id && q.localId !== editingLocalId)
+      ),
+    [selectedItem, queue, editingLocalId]
   );
 
   const fullPacks = Math.max(0, parseFloat(fullPacksInput) || 0);
@@ -215,6 +224,7 @@ export const StockTransactionForm: React.FC<StockTransactionFormProps> = ({
   }, [selectedItem, fullPacks, partialContent, isMasuk]);
 
   function resetFields() {
+    setEditingLocalId(null);
     setSelectedItemId('');
     setFullPacksInput('0');
     setPartialPackCountInput('0');
@@ -223,6 +233,19 @@ export const StockTransactionForm: React.FC<StockTransactionFormProps> = ({
     setIsPackMismatch(false);
     setQuickPackCountInput('');
     setQuickTotalContentInput('');
+  }
+
+  function handleStartEditQueueItem(entry: StockDraftEntry) {
+    setEditingLocalId(entry.localId);
+    setSelectedItemId(entry.item.id);
+    setFullPacksInput(String(entry.fullPacks));
+    setPartialPackCountInput(String(entry.partialPackCount));
+    setPartialContentInput(String(entry.partialContent));
+    setKeterangan(entry.keterangan || '');
+    setIsPackMismatch(Boolean(entry.isPackMismatch));
+    setQuickPackCountInput('');
+    setQuickTotalContentInput('');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   function applyQuickPackSplit() {
@@ -251,13 +274,41 @@ export const StockTransactionForm: React.FC<StockTransactionFormProps> = ({
 
   function handleAddToQueue() {
     if (!selectedItem || calc.totalPack <= 0) return;
-    if (queue.some((q) => q.item.id === selectedItem.id)) {
+
+    const duplicate = queue.some(
+      (q) => q.item.id === selectedItem.id && q.localId !== editingLocalId
+    );
+    if (duplicate) {
       onNotify(
         `Item "${selectedItem.namaBarang}" sudah ada di daftar Antrian Batch. Tidak bisa ditambahkan dua kali.`,
         'error'
       );
       return;
     }
+
+    if (editingLocalId) {
+      setQueue((prev) =>
+        prev.map((q) =>
+          q.localId === editingLocalId
+            ? {
+                ...q,
+                item: selectedItem,
+                fullPacks,
+                partialPackCount,
+                partialContent,
+                totalPackDelta: calc.totalPack,
+                totalGramasiDelta: calc.totalGramasi,
+                keterangan: keterangan.trim(),
+                isPackMismatch,
+              }
+            : q
+        )
+      );
+      onNotify(`Item "${selectedItem.namaBarang}" berhasil diperbarui.`, 'success');
+      resetFields();
+      return;
+    }
+
     setQueue((prev) => [
       ...prev,
       {
@@ -277,17 +328,22 @@ export const StockTransactionForm: React.FC<StockTransactionFormProps> = ({
 
   async function handleSubmitNow(e: React.FormEvent) {
     e.preventDefault();
-    const entriesToSend = [...queue];
+    let entriesToSend = [...queue];
+
     if (selectedItem && calc.totalPack > 0) {
-      if (queue.some((q) => q.item.id === selectedItem.id)) {
+      const duplicate = queue.some(
+        (q) => q.item.id === selectedItem.id && q.localId !== editingLocalId
+      );
+      if (duplicate) {
         onNotify(
           `Item "${selectedItem.namaBarang}" sudah ada di daftar Antrian Batch. Hapus dari antrian atau ganti barang sebelum menyimpan.`,
           'error'
         );
         return;
       }
-      entriesToSend.push({
-        localId: 'current',
+
+      const currentPayload: StockDraftEntry = {
+        localId: editingLocalId || 'current',
         item: selectedItem,
         fullPacks,
         partialPackCount,
@@ -296,8 +352,17 @@ export const StockTransactionForm: React.FC<StockTransactionFormProps> = ({
         totalGramasiDelta: calc.totalGramasi,
         keterangan: keterangan.trim(),
         isPackMismatch,
-      });
+      };
+
+      if (editingLocalId) {
+        entriesToSend = entriesToSend.map((q) =>
+          q.localId === editingLocalId ? currentPayload : q
+        );
+      } else {
+        entriesToSend.push(currentPayload);
+      }
     }
+
     if (entriesToSend.length === 0) return;
 
     const parsedDate = transactionDateTime ? new Date(transactionDateTime) : new Date();
@@ -372,10 +437,10 @@ export const StockTransactionForm: React.FC<StockTransactionFormProps> = ({
   // Top toolbar dataset: prioritizes active draft queue if user is composing one, else uses filtered saved history
   const exportDataset = useMemo(() => {
     if (queue.length > 0 || (selectedItem && calc.totalPack > 0)) {
-      const list = [...queue];
+      let list = [...queue];
       if (selectedItem && calc.totalPack > 0) {
-        list.push({
-          localId: 'current',
+        const draftObj: StockDraftEntry = {
+          localId: editingLocalId || 'current',
           item: selectedItem,
           fullPacks,
           partialPackCount,
@@ -383,7 +448,12 @@ export const StockTransactionForm: React.FC<StockTransactionFormProps> = ({
           totalPackDelta: calc.totalPack,
           totalGramasiDelta: calc.totalGramasi,
           keterangan: keterangan.trim(),
-        });
+        };
+        if (editingLocalId) {
+          list = list.map((q) => (q.localId === editingLocalId ? draftObj : q));
+        } else {
+          list.push(draftObj);
+        }
       }
       const chosenDate = transactionDateTime
         ? formatLogDateTime(transactionDateTime)
@@ -410,6 +480,7 @@ export const StockTransactionForm: React.FC<StockTransactionFormProps> = ({
     };
   }, [
     queue,
+    editingLocalId,
     selectedItem,
     calc.totalPack,
     calc.totalGramasi,
@@ -668,6 +739,10 @@ export const StockTransactionForm: React.FC<StockTransactionFormProps> = ({
     setDateTo(todayStr);
   }
 
+  const pendingSubmitCount =
+    queue.length +
+    (selectedItem && calc.totalPack > 0 && !editingLocalId ? 1 : 0);
+
   return (
     <div className="max-w-5xl mx-auto space-y-6">
       {/* Header Banner */}
@@ -774,8 +849,29 @@ export const StockTransactionForm: React.FC<StockTransactionFormProps> = ({
       {/* Main Transaction Form */}
       <form
         onSubmit={handleSubmitNow}
-        className="p-5 sm:p-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-6"
+        className={`p-5 sm:p-6 rounded-xl border bg-white dark:bg-slate-900 space-y-6 ${
+          editingLocalId
+            ? 'border-amber-400 dark:border-amber-500 ring-2 ring-amber-200 dark:ring-amber-900/40'
+            : 'border-slate-200 dark:border-slate-800'
+        }`}
       >
+        {editingLocalId && (
+          <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 flex items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-amber-800 dark:text-amber-200">
+              Mode Edit Item Antrian — ubah barang atau jumlah pack di bawah, lalu klik &ldquo;Simpan
+              Perubahan Item&rdquo;.
+            </span>
+            <button
+              type="button"
+              onClick={resetFields}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200 font-semibold whitespace-nowrap"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Batal Edit</span>
+            </button>
+          </div>
+        )}
+
         {/* Step 1: Barang + Tanggal Transaksi */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
           <div className="lg:col-span-8 space-y-2">
@@ -865,533 +961,4 @@ export const StockTransactionForm: React.FC<StockTransactionFormProps> = ({
                     value={quickPackCountInput}
                     onChange={(e) => setQuickPackCountInput(e.target.value)}
                     placeholder="Contoh: 5"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono-num"
-                  />
-                </div>
-                <div className="sm:col-span-5">
-                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                    Total {selectedItem.satHitung} Diterima
-                  </label>
-                  <input
-                    type="number"
-                    step="any"
-                    min="0"
-                    value={quickTotalContentInput}
-                    onChange={(e) => setQuickTotalContentInput(e.target.value)}
-                    placeholder={`Contoh: 20 atau 48 ${selectedItem.satHitung}`}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono-num"
-                  />
-                </div>
-                <div className="sm:col-span-3">
-                  <button
-                    type="button"
-                    onClick={applyQuickPackSplit}
-                    className="w-full px-3 py-2 rounded-lg bg-[#1B365D] hover:bg-[#142947] dark:bg-sky-600 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
-                  >
-                    Hitung &amp; Terapkan
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Step 2: Dual Input Columns (Pack Utuh vs Pack Eceran/Kurang) */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {/* Column 1: Pack Standar / Utuh */}
-          <div className="p-4 sm:p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">
-                Kolom 1 · Pack Standar / Utuh
-              </h2>
-              <span className="text-xs font-mono-num text-slate-500 dark:text-slate-400">
-                Isi penuh standar
-              </span>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                Jumlah Pack Utuh
-              </label>
-              <input
-                type="number"
-                step="any"
-                min="0"
-                value={fullPacksInput}
-                onChange={(e) => setFullPacksInput(e.target.value)}
-                placeholder="0"
-                className="w-full min-h-[44px] px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono-num text-base font-semibold outline-none focus:ring-2 focus:ring-[#1B365D]"
-              />
-            </div>
-
-            <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
-              <span className="text-slate-500 dark:text-slate-400">Otomatis Terhitung:</span>
-              <span className="font-mono-num font-bold text-slate-900 dark:text-white text-sm">
-                {selectedItem
-                  ? `${formatQty(fullPacks)} × ${formatQty(selectedItem.isiPerSat)} = ${formatQty(
-                      calc.fullGramasi
-                    )} ${selectedItem.satHitung}`
-                  : '0'}
-              </span>
-            </div>
-          </div>
-
-          {/* Column 2: Pack Isi Berbeda / Pack Kurang / Eceran */}
-          <div className="p-4 sm:p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">
-                Kolom 2 · Pack Kurang / Eceran
-              </h2>
-              <span className="text-xs font-mono-num text-slate-500 dark:text-slate-400">
-                Isi tidak genap
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                  Jumlah Pack Eceran
-                </label>
-                <input
-                  type="number"
-                  step="any"
-                  min="0"
-                  value={partialPackCountInput}
-                  onChange={(e) => setPartialPackCountInput(e.target.value)}
-                  placeholder="0"
-                  className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono-num text-base font-semibold outline-none focus:ring-2 focus:ring-[#1B365D]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                  Isi Manual ({selectedItem ? selectedItem.satHitung : 'porsi/kg'})
-                </label>
-                <input
-                  type="number"
-                  step="any"
-                  min="0"
-                  value={partialContentInput}
-                  onChange={(e) => setPartialContentInput(e.target.value)}
-                  placeholder="0"
-                  className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono-num text-base font-semibold outline-none focus:ring-2 focus:ring-[#1B365D]"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                Keterangan Pack Kurang / Catatan
-              </label>
-              <input
-                type="text"
-                value={keterangan}
-                onChange={(e) => setKeterangan(e.target.value)}
-                placeholder="Contoh: 1 pack kurang isi 8 porsi / supplier A"
-                className="w-full min-h-[42px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm outline-none focus:ring-2 focus:ring-[#1B365D]"
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* Live Automatic Combination Summary */}
-        {selectedItem && (
-          <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100/70 dark:bg-slate-800/50 grid grid-cols-1 sm:grid-cols-3 gap-4 items-center">
-            <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">
-                Total Gabungan ke Master Stok
-              </div>
-              <div className="font-mono-num text-lg font-bold text-slate-900 dark:text-white">
-                {isMasuk ? '+' : '-'}
-                {formatQty(calc.totalPack)} pack
-              </div>
-            </div>
-            <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">
-                Total Gramasi / Porsi
-              </div>
-              <div className="font-mono-num text-lg font-bold text-slate-900 dark:text-white">
-                {isMasuk ? '+' : '-'}
-                {formatQty(calc.totalGramasi)} {selectedItem.satHitung}
-              </div>
-            </div>
-            <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">
-                Proyeksi Sisa Stok Setelah Simpan
-              </div>
-              <div
-                className={`font-mono-num text-lg font-bold ${
-                  calc.projectedSisa < 0
-                    ? 'text-rose-600 dark:text-rose-400'
-                    : calc.projectedSisa === 0
-                    ? 'text-amber-600 dark:text-amber-400'
-                    : 'text-emerald-700 dark:text-emerald-400'
-                }`}
-              >
-                {formatQty(calc.projectedSisa)} pack ({formatQty(calc.projectedGramasi)}{' '}
-                {selectedItem.satHitung})
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Action Buttons */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-          <button
-            type="button"
-            disabled={!selectedItem || calc.totalPack <= 0}
-            onClick={handleAddToQueue}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-sm font-semibold transition-colors disabled:opacity-40 whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Tambah ke Daftar Batch ({queue.length})</span>
-          </button>
-
-          <button
-            type="submit"
-            disabled={submitting || (queue.length === 0 && (!selectedItem || calc.totalPack <= 0))}
-            className={`inline-flex items-center gap-2 px-6 py-2.5 rounded-lg text-white text-sm font-semibold transition-colors disabled:opacity-40 whitespace-nowrap ${
-              isMasuk
-                ? 'bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500'
-                : 'bg-rose-700 hover:bg-rose-800 dark:bg-rose-600 dark:hover:bg-rose-500'
-            }`}
-          >
-            <CheckCircle2 className="w-4 h-4" />
-            <span>
-              {submitting
-                ? 'Menyimpan...'
-                : queue.length > 0
-                ? `Simpan ${
-                    queue.length + (selectedItem && calc.totalPack > 0 ? 1 : 0)
-                  } Item ke Master Stok`
-                : isMasuk
-                ? 'Simpan Barang Masuk'
-                : 'Simpan Barang Keluar'}
-            </span>
-          </button>
-        </div>
-      </form>
-
-      {/* Batch Queue List */}
-      {queue.length > 0 && (
-        <div className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <PackagePlus className="w-4 h-4 text-[#1B365D] dark:text-sky-400" />
-              <span>Antrian Batch Transaksi ({queue.length} item)</span>
-            </h3>
-            <button
-              type="button"
-              onClick={() => setQueue([])}
-              className="text-xs font-semibold text-rose-600 dark:text-rose-400 hover:underline"
-            >
-              Kosongkan Daftar
-            </button>
-          </div>
-          <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {queue.map((entry) => (
-              <div
-                key={entry.localId}
-                className="py-2.5 flex items-center justify-between gap-4 text-sm"
-              >
-                <div className="min-w-0">
-                  <div className="font-semibold text-slate-900 dark:text-white truncate">
-                    {entry.item.namaBarang}
-                  </div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400">
-                    Utuh: {entry.fullPacks} pack · Eceran: {entry.partialPackCount} pack (
-                    {entry.partialContent} {entry.item.satHitung})
-                    {entry.keterangan ? ` · ${entry.keterangan}` : ''}
-                  </div>
-                </div>
-                <div className="flex items-center gap-3 shrink-0">
-                  <div className="text-right font-mono-num">
-                    <div className="font-bold text-slate-900 dark:text-white">
-                      {isMasuk ? '+' : '-'}
-                      {formatQty(entry.totalPackDelta)} pack
-                    </div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400">
-                      {formatQty(entry.totalGramasiDelta)} {entry.item.satHitung}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setQueue((prev) => prev.filter((q) => q.localId !== entry.localId))
-                    }
-                    aria-label="Hapus dari antrian"
-                    className="p-1.5 text-slate-400 hover:text-rose-600"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Saved Transaction History (Always visible for Barang Masuk & Barang Keluar with Date Filter & Downloads) */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-        <div className="p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 space-y-3.5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <div
-                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                  isMasuk
-                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
-                    : 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300'
-                }`}
-              >
-                <History className="w-4 h-4" />
-              </div>
-              <div>
-                <h2 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                  Riwayat {isMasuk ? 'Barang Masuk (+)' : 'Barang Keluar (-)'} (
-                  {filteredHistoryLogs.length})
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Total terfilter:{' '}
-                  <strong className="font-mono-num">
-                    {isMasuk ? '+' : '-'}
-                    {formatQty(historySummary.totalPack)} pack
-                  </strong>{' '}
-                  dari {historySummary.count} transaksi
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setQuickDatePreset('all')}
-                className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
-                  !dateFrom && !dateTo
-                    ? 'border-[#1B365D] bg-[#1B365D] text-white dark:border-sky-500 dark:bg-sky-600'
-                    : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-                }`}
-              >
-                Semua
-              </button>
-              <button
-                type="button"
-                onClick={() => setQuickDatePreset('today')}
-                className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
-                  dateFrom && dateFrom === dateTo && dateFrom === toLocalDateInputValue()
-                    ? 'border-[#1B365D] bg-[#1B365D] text-white dark:border-sky-500 dark:bg-sky-600'
-                    : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-                }`}
-              >
-                Hari Ini
-              </button>
-              <button
-                type="button"
-                onClick={() => setQuickDatePreset('7days')}
-                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-              >
-                7 Hari
-              </button>
-            </div>
-          </div>
-
-          {/* Search & Date Range Filters */}
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
-            <div className="md:col-span-6 relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={historySearch}
-                onChange={(e) => setHistorySearch(e.target.value)}
-                placeholder={`Cari riwayat ${isMasuk ? 'barang masuk' : 'barang keluar'}...`}
-                className="w-full min-h-[38px] pl-9 pr-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs sm:text-sm outline-none focus:ring-2 focus:ring-[#1B365D]"
-              />
-            </div>
-
-            <div className="md:col-span-3 flex items-center gap-1.5">
-              <span className="text-[11px] font-semibold text-slate-500 whitespace-nowrap">
-                Dari:
-              </span>
-              <input
-                type="date"
-                value={dateFrom}
-                onChange={(e) => setDateFrom(e.target.value)}
-                aria-label="Filter dari tanggal"
-                className="w-full min-h-[38px] px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-mono-num"
-              />
-            </div>
-
-            <div className="md:col-span-3 flex items-center gap-1.5">
-              <span className="text-[11px] font-semibold text-slate-500 whitespace-nowrap">
-                Sampai:
-              </span>
-              <input
-                type="date"
-                value={dateTo}
-                onChange={(e) => setDateTo(e.target.value)}
-                aria-label="Filter sampai tanggal"
-                className="w-full min-h-[38px] px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-mono-num"
-              />
-            </div>
-          </div>
-
-          {/* Dedicated Export Buttons for Saved History */}
-          <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-            <ExportToolbar
-              label={`Download Riwayat ${isMasuk ? 'Masuk' : 'Keluar'}:`}
-              disabled={historyExportRows.length === 0}
-              onExportDocx={() =>
-                runWordExport(
-                  historyExportRows,
-                  `Riwayat ${isMasuk ? 'Barang Masuk' : 'Barang Keluar'} (${
-                    dateFrom || dateTo ? `${dateFrom || '...'} s/d ${dateTo || '...'}` : 'Semua Tanggal'
-                  }) · Oleh: ${userId}`,
-                  '_RIWAYAT'
-                )
-              }
-              onExportXlsx={() =>
-                runExcelExport(
-                  historyExportRows,
-                  `Riwayat ${isMasuk ? 'Barang Masuk' : 'Barang Keluar'} (${
-                    dateFrom || dateTo ? `${dateFrom || '...'} s/d ${dateTo || '...'}` : 'Semua Tanggal'
-                  }) · Oleh: ${userId}`,
-                  'xlsx',
-                  '_RIWAYAT'
-                )
-              }
-              onExportXls={() =>
-                runExcelExport(
-                  historyExportRows,
-                  `Riwayat ${isMasuk ? 'Barang Masuk' : 'Barang Keluar'} (${
-                    dateFrom || dateTo ? `${dateFrom || '...'} s/d ${dateTo || '...'}` : 'Semua Tanggal'
-                  }) · Oleh: ${userId}`,
-                  'xls',
-                  '_RIWAYAT'
-                )
-              }
-              onExportPng={() =>
-                runImageExport(
-                  historyExportRows,
-                  `Riwayat ${isMasuk ? 'Barang Masuk' : 'Barang Keluar'} · ${
-                    dateFrom || dateTo ? `${dateFrom || '...'} s/d ${dateTo || '...'}` : 'Semua Tanggal'
-                  }`,
-                  'png',
-                  '_RIWAYAT'
-                )
-              }
-              onExportJpg={() =>
-                runImageExport(
-                  historyExportRows,
-                  `Riwayat ${isMasuk ? 'Barang Masuk' : 'Barang Keluar'} · ${
-                    dateFrom || dateTo ? `${dateFrom || '...'} s/d ${dateTo || '...'}` : 'Semua Tanggal'
-                  }`,
-                  'jpg',
-                  '_RIWAYAT'
-                )
-              }
-              onSendWhatsApp={() => runWhatsAppExport(historyExportRows)}
-            />
-          </div>
-        </div>
-
-        {/* History Table */}
-        <div className="overflow-x-auto max-h-[420px] sheet-scroll">
-          <table className="w-full border-collapse text-xs">
-            <thead className="sticky top-0 z-10 bg-[#1B365D] text-white">
-              <tr>
-                <th className="border border-[#2A4A78] px-2.5 py-2.5 text-center w-10">No</th>
-                <th className="border border-[#2A4A78] px-3 py-2.5 text-left whitespace-nowrap">
-                  Tanggal &amp; Jam
-                </th>
-                <th className="border border-[#2A4A78] px-3 py-2.5 text-left whitespace-nowrap">
-                  User ID
-                </th>
-                <th className="border border-[#2A4A78] px-3 py-2.5 text-left">Nama Barang</th>
-                <th className="border border-[#2A4A78] px-2.5 py-2.5 text-right whitespace-nowrap">
-                  Pack Utuh
-                </th>
-                <th className="border border-[#2A4A78] px-2.5 py-2.5 text-right whitespace-nowrap">
-                  Pack Eceran
-                </th>
-                <th className="border border-[#2A4A78] px-2.5 py-2.5 text-right whitespace-nowrap">
-                  Total Pack
-                </th>
-                <th className="border border-[#2A4A78] px-2.5 py-2.5 text-right whitespace-nowrap">
-                  Gramasi / Porsi
-                </th>
-                <th className="border border-[#2A4A78] px-3 py-2.5 text-left">Keterangan</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredHistoryLogs.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={9}
-                    className="px-4 py-10 text-center text-slate-500 dark:text-slate-400"
-                  >
-                    Belum ada riwayat {isMasuk ? 'barang masuk' : 'barang keluar'} untuk filter
-                    tanggal yang dipilih.
-                  </td>
-                </tr>
-              ) : (
-                filteredHistoryLogs.map((log, idx) => (
-                  <tr
-                    key={log.id}
-                    className={
-                      idx % 2 === 1
-                        ? 'bg-[#F0F6FF]/60 dark:bg-slate-800/40'
-                        : 'bg-white dark:bg-slate-900'
-                    }
-                  >
-                    <td className="border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-center font-mono-num">
-                      {idx + 1}
-                    </td>
-                    <td className="border border-slate-200 dark:border-slate-700 px-3 py-2 font-mono-num whitespace-nowrap text-slate-700 dark:text-slate-300">
-                      {formatLogDateTime(log.timestamp)}
-                    </td>
-                    <td className="border border-slate-200 dark:border-slate-700 px-3 py-2 font-mono-num font-bold text-slate-900 dark:text-white whitespace-nowrap">
-                      {log.userId}
-                    </td>
-                    <td className="border border-slate-200 dark:border-slate-700 px-3 py-2 font-semibold text-slate-900 dark:text-slate-100">
-                      {log.namaBarang}
-                      {log.viaOcr && (
-                        <span className="ml-1.5 text-[10px] font-bold text-sky-700 dark:text-sky-300">
-                          [OCR]
-                        </span>
-                      )}
-                    </td>
-                    <td className="border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-right font-mono-num">
-                      {formatQty(log.packUtuh ?? 0)}
-                    </td>
-                    <td className="border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-right font-mono-num">
-                      {log.packKurangIsi
-                        ? `${log.packKurangCount || 1} (${formatQty(log.packKurangIsi)} ${
-                            log.satHitung || ''
-                          })`
-                        : '0'}
-                    </td>
-                    <td
-                      className={`border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-right font-mono-num font-bold whitespace-nowrap ${
-                        isMasuk
-                          ? 'text-emerald-700 dark:text-emerald-400'
-                          : 'text-rose-700 dark:text-rose-400'
-                      }`}
-                    >
-                      {isMasuk ? '+' : '-'}
-                      {formatQty(log.totalPackDelta ?? 0)} sat
-                    </td>
-                    <td className="border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
-                      {formatQty(log.totalGramasiDelta ?? 0)} {log.satHitung || ''}
-                    </td>
-                    <td className="border border-slate-200 dark:border-slate-700 px-3 py-2 text-slate-700 dark:text-slate-300">
-                      {log.keterangan}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-  );
-};
+                    className="w-full px-3 py-2 rounded-lg border border-slate-3
